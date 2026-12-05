@@ -30,16 +30,32 @@ pub enum Agent {
     Codex,
     Claude,
     Gemini,
+    Pi,
+    Cursor,
+    Copilot,
+    OpenCode,
 }
 
 impl Agent {
-    pub const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Gemini];
+    pub const ALL: [Self; 7] = [
+        Self::Codex,
+        Self::Claude,
+        Self::Gemini,
+        Self::Pi,
+        Self::Cursor,
+        Self::Copilot,
+        Self::OpenCode,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
             Self::Gemini => "Gemini CLI",
+            Self::Pi => "Pi",
+            Self::Cursor => "Cursor",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::OpenCode => "OpenCode",
         }
     }
 }
@@ -57,6 +73,10 @@ pub struct ScanConfig {
     pub codex_home: PathBuf,
     pub claude_config_dir: PathBuf,
     pub gemini_home: PathBuf,
+    pub pi_agent_dir: PathBuf,
+    pub copilot_home: PathBuf,
+    /// The parent of the `opencode` configuration directory.
+    pub opencode_config_home: PathBuf,
 }
 
 impl ScanConfig {
@@ -67,6 +87,9 @@ impl ScanConfig {
             codex_home: home.join(".codex"),
             claude_config_dir: home.join(".claude"),
             gemini_home: home.clone(),
+            pi_agent_dir: home.join(".pi/agent"),
+            copilot_home: home.join(".copilot"),
+            opencode_config_home: home.join(".config"),
             home,
         }
     }
@@ -84,15 +107,24 @@ impl ScanConfig {
             ("CODEX_HOME", &mut config.codex_home),
             ("CLAUDE_CONFIG_DIR", &mut config.claude_config_dir),
             ("GEMINI_CLI_HOME", &mut config.gemini_home),
+            ("PI_CODING_AGENT_DIR", &mut config.pi_agent_dir),
+            ("COPILOT_HOME", &mut config.copilot_home),
         ] {
             if let Some(value) = env::var_os(key).filter(|value| !value.is_empty()) {
                 *path = value.into();
             }
         }
+        if let Some(path) = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            config.opencode_config_home = path;
+        }
         Ok(config)
     }
 
-    /// Return the roots searched for this agent, including roots that don't exist.
+    /// Return the standard search roots, including roots that don't exist.
+    /// For Pi, `scan_agent` can also report roots explicitly configured in settings.
     pub fn roots(&self, agent: Agent) -> Vec<PathBuf> {
         match agent {
             Agent::Codex => vec![
@@ -107,6 +139,25 @@ impl ScanConfig {
                 self.gemini_home.join(".agents/skills"),
                 self.gemini_home.join(".gemini/skills"),
             ],
+            Agent::Pi => vec![
+                self.pi_agent_dir.join("skills"),
+                self.home.join(".agents/skills"),
+            ],
+            Agent::Cursor => vec![
+                self.home.join(".cursor/skills"),
+                self.home.join(".agents/skills"),
+                self.home.join(".claude/skills"),
+                self.home.join(".codex/skills"),
+            ],
+            Agent::Copilot => vec![
+                self.copilot_home.join("skills"),
+                self.home.join(".agents/skills"),
+            ],
+            Agent::OpenCode => vec![
+                self.opencode_config_home.join("opencode/skills"),
+                self.home.join(".agents/skills"),
+                self.home.join(".claude/skills"),
+            ],
         }
     }
 }
@@ -115,7 +166,7 @@ impl ScanConfig {
 pub struct Skill {
     pub name: String,
     pub description: Option<String>,
-    /// The discovered path to `SKILL.md`, preserving any symlink spelling.
+    /// The discovered skill file (`SKILL.md` or a standalone Pi Markdown file), preserving symlink spelling.
     pub path: PathBuf,
     pub root: PathBuf,
 }
@@ -136,7 +187,7 @@ pub struct AgentSkills {
 
 /// Inventory a single agent's user-global skills. Missing roots are normal;
 /// other scan errors are reported without discarding successful results.
-/// For Gemini, the shared `.agents/skills` root wins name collisions.
+/// Gemini, Pi, and OpenCode resolve name collisions in search-root order.
 pub fn scan_agent(agent: Agent, config: &ScanConfig) -> AgentSkills {
     let mut report = AgentSkills {
         agent,
@@ -145,18 +196,20 @@ pub fn scan_agent(agent: Agent, config: &ScanConfig) -> AgentSkills {
         warnings: Vec::new(),
     };
     for (index, root) in report.roots.iter().enumerate() {
-        let skip_synced = agent == Agent::Claude && index == 0;
         scan_root(
             root,
             agent,
-            skip_synced,
+            index == 0,
             &mut report.skills,
             &mut report.warnings,
         );
     }
+    if agent == Agent::Pi {
+        scan_pi_configured(config, &mut report);
+    }
     // Stable sort preserves root precedence for identical names.
     report.skills.sort_by(|a, b| a.name.cmp(&b.name));
-    if agent == Agent::Gemini {
+    if matches!(agent, Agent::Gemini | Agent::Pi | Agent::OpenCode) {
         report
             .skills
             .dedup_by(|later, earlier| later.name == earlier.name);
@@ -175,7 +228,7 @@ pub fn scan_all(config: &ScanConfig) -> Vec<AgentSkills> {
 fn scan_root(
     root: &Path,
     agent: Agent,
-    skip_synced: bool,
+    primary_root: bool,
     skills: &mut Vec<Skill>,
     warnings: &mut Vec<ScanWarning>,
 ) {
@@ -193,16 +246,32 @@ fn scan_root(
     }
 
     let walker = WalkDir::new(root).follow_links(true).sort_by_file_name();
-    let walker = if agent == Agent::Codex {
-        walker
-    } else {
+    let walker = if matches!(agent, Agent::Claude | Agent::Gemini | Agent::Copilot) {
         walker.max_depth(2)
+    } else {
+        walker
     };
     let entries = walker.into_iter().filter_entry(|entry: &DirEntry| {
-        entry.depth() == 0
-            || (!entry.file_name().to_string_lossy().starts_with('.')
-                && !(skip_synced && entry.depth() == 1 && entry.file_name() == "synced")
-                && !(agent == Agent::Gemini && entry.file_name() == "node_modules"))
+        if entry.depth() == 0 {
+            return true;
+        }
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.')
+            || (matches!(
+                agent,
+                Agent::Gemini | Agent::Pi | Agent::Cursor | Agent::OpenCode
+            ) && name == "node_modules")
+            || (agent == Agent::Claude && primary_root && entry.depth() == 1 && name == "synced")
+        {
+            return false;
+        }
+        // Pi treats a directory with SKILL.md as one skill, not another search root.
+        agent != Agent::Pi
+            || name == "SKILL.md"
+            || !entry
+                .path()
+                .parent()
+                .is_some_and(|parent| parent.join("SKILL.md").is_file())
     });
     for entry in entries {
         let entry = match entry {
@@ -212,14 +281,101 @@ fn scan_root(
                 continue;
             }
         };
-        if entry.file_type().is_file()
-            && entry.file_name() == "SKILL.md"
-            && (agent != Agent::Claude || entry.depth() == 2)
-        {
+        let declared = entry.file_name() == "SKILL.md"
+            && (!matches!(agent, Agent::Claude | Agent::Copilot) || entry.depth() == 2);
+        let pi_markdown =
+            agent == Agent::Pi && primary_root && entry.depth() == 1 && is_markdown(entry.path());
+        if entry.file_type().is_file() && (declared || pi_markdown) {
             match read_skill(entry.path(), root) {
-                Ok(skill) => skills.push(skill),
+                Ok(skill) if declared || skill.description.is_some() => skills.push(skill),
+                Ok(_) => {}
                 Err(error) => warn(entry.path(), &error),
             }
+        }
+    }
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension() == Some(OsStr::new("md"))
+}
+
+#[derive(Deserialize)]
+struct PiSettings {
+    #[serde(default)]
+    skills: Vec<String>,
+}
+
+fn scan_pi_configured(config: &ScanConfig, report: &mut AgentSkills) {
+    let settings_path = config.pi_agent_dir.join("settings.json");
+    let read_settings = || -> io::Result<PiSettings> {
+        let bytes = fs::read(&settings_path)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    };
+    let settings = match read_settings() {
+        Ok(settings) => settings,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            report.warnings.push(ScanWarning {
+                path: settings_path,
+                message: error.to_string(),
+            });
+            return;
+        }
+    };
+    for configured in settings.skills {
+        let path = configured.trim();
+        // These are selectors for already discovered resources, not paths to scan.
+        if path.is_empty() || path.starts_with(['!', '-', '+']) {
+            continue;
+        }
+        let path = if path == "~" {
+            config.home.clone()
+        } else if let Some(relative) = path.strip_prefix("~/") {
+            config.home.join(relative)
+        } else {
+            config.pi_agent_dir.join(path)
+        };
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                if !report.roots.contains(&path) {
+                    scan_root(
+                        &path,
+                        Agent::Pi,
+                        true,
+                        &mut report.skills,
+                        &mut report.warnings,
+                    );
+                    report.roots.push(path);
+                }
+            }
+            Ok(metadata) if metadata.is_file() && is_markdown(&path) => {
+                let root = path.parent().unwrap_or(Path::new("."));
+                if !report.roots.iter().any(|existing| existing == root) {
+                    report.roots.push(root.to_owned());
+                }
+                match read_skill(&path, root) {
+                    Ok(skill)
+                        if path.file_name() == Some(OsStr::new("SKILL.md"))
+                            || skill.description.is_some() =>
+                    {
+                        report.skills.push(skill)
+                    }
+                    Ok(_) => {}
+                    Err(error) => report.warnings.push(ScanWarning {
+                        path,
+                        message: error.to_string(),
+                    }),
+                }
+            }
+            Ok(_) => report.warnings.push(ScanWarning {
+                path,
+                message: "expected a skill directory or Markdown file".into(),
+            }),
+            Err(error) => report.warnings.push(ScanWarning {
+                path,
+                message: error.to_string(),
+            }),
         }
     }
 }

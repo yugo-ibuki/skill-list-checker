@@ -44,10 +44,42 @@ fn cli_filters_agents_and_respects_config_path_overrides() {
 }
 
 #[test]
+fn cli_selects_each_new_agent_by_its_json_id() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    for (agent, directory) in [
+        ("pi", "pi-home/skills"),
+        ("cursor", ".cursor/skills"),
+        ("copilot", "copilot-home/skills"),
+        ("opencode", "xdg/opencode/skills"),
+    ] {
+        write(
+            root,
+            &format!("{directory}/example/SKILL.md"),
+            "---\nname: example\ndescription: a skill\n---\n",
+        );
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skill-list-checker"))
+            .args(["list", "--agent", agent, "--json"])
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("PI_CODING_AGENT_DIR", root.join("pi-home"))
+            .env("COPILOT_HOME", root.join("copilot-home"))
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{agent}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json.as_array().unwrap().len(), 1);
+        assert_eq!(json[0]["agent"], agent);
+        assert_eq!(json[0]["skills"][0]["name"], "example");
+    }
+}
+
+#[test]
 fn cli_groups_shared_roots_and_formats_relative_paths_without_changing_json() {
     let home = tempdir().unwrap();
     let root = home.path();
-    write(root, ".codex/skills/example/SKILL.md", "# example");
+    write(root, "codex-override/skills/example/SKILL.md", "# example");
     write(
         root,
         ".claude/skills/wide/SKILL.md",
@@ -57,7 +89,7 @@ fn cli_groups_shared_roots_and_formats_relative_paths_without_changing_json() {
     write(
         root,
         ".agents/skills/category/deep/SKILL.md",
-        "# only Codex scans recursively",
+        "# Gemini and Copilot do not scan this deeply",
     );
     let run = |args: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_skill-list-checker"))
@@ -65,9 +97,12 @@ fn cli_groups_shared_roots_and_formats_relative_paths_without_changing_json() {
             .args(args)
             .env("HOME", root)
             .env("USERPROFILE", root)
-            .env("CODEX_HOME", root.join(".codex"))
+            .env("CODEX_HOME", root.join("codex-override"))
             .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
             .env("GEMINI_CLI_HOME", root)
+            .env("PI_CODING_AGENT_DIR", root.join(".pi/agent"))
+            .env("COPILOT_HOME", root.join(".copilot"))
+            .env("XDG_CONFIG_HOME", root.join(".config"))
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -88,11 +123,11 @@ fn cli_groups_shared_roots_and_formats_relative_paths_without_changing_json() {
     let shared_root = root.join(".agents/skills");
     assert_eq!(plain.matches(shared_root.to_str().unwrap()).count(), 1);
     assert!(plain.contains(&format!(
-        "Codex / Gemini CLI (2 skills)  {}",
+        "Codex / Gemini CLI / Pi / Cursor / GitHub Copilot CLI / OpenCode (2 skills)  {}",
         shared_root.display()
     )));
     assert_eq!(plain.matches("shared/SKILL.md").count(), 1);
-    assert!(plain.contains("  deep      category/deep/SKILL.md  [Codex]"));
+    assert!(plain.contains("  deep      category/deep/SKILL.md  [Codex / Pi / Cursor / OpenCode]"));
     assert!(plain.contains("  example   example/SKILL.md"));
     assert!(plain.contains("  日本語名  wide/SKILL.md"));
     assert!(!run(&["--color", "never"]).contains('\x1b'));
@@ -100,7 +135,7 @@ fn cli_groups_shared_roots_and_formats_relative_paths_without_changing_json() {
     assert!(!json.contains('\x1b'));
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     let shared_path = shared_root.join("shared/SKILL.md");
-    for index in [0, 2] {
+    for index in [0, 2, 3, 4, 5, 6] {
         assert!(
             json[index]["skills"]
                 .as_array()

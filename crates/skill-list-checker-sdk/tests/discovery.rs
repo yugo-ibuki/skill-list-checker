@@ -81,6 +81,113 @@ fn missing_roots_are_empty_and_bad_metadata_does_not_stop_discovery() {
     assert_eq!(report.warnings[0].path, root.join("skills/bad/SKILL.md"));
 }
 
+#[test]
+fn discovers_pi_defaults_and_explicit_user_settings() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let mut config = ScanConfig::new(root);
+    config.pi_agent_dir = root.join("pi-profile");
+    write(
+        root,
+        "pi-profile/settings.json",
+        r#"{"skills":["extras", "~/external/single.md", "!skills/**", "missing"]}"#,
+    );
+    write(
+        root,
+        "pi-profile/skills/group/native/SKILL.md",
+        "---\nname: native\n---\n",
+    );
+    write(
+        root,
+        "pi-profile/skills/group/native/assets/not-a-skill/SKILL.md",
+        "# embedded",
+    );
+    write(
+        root,
+        "pi-profile/skills/standalone.md",
+        "---\nname: standalone\ndescription: a skill\n---\n",
+    );
+    write(root, "pi-profile/skills/README.md", "# overview");
+    write(root, "pi-profile/extras/extra/SKILL.md", "# extra");
+    write(
+        root,
+        "external/single.md",
+        "---\nname: single\ndescription: a skill\n---\n",
+    );
+    write(
+        root,
+        "external/other/SKILL.md",
+        "# not explicitly configured",
+    );
+    write(root, ".agents/skills/shared/SKILL.md", "# shared");
+    write(
+        root,
+        ".agents/skills/native-alias/SKILL.md",
+        "---\nname: native\n---\n",
+    );
+
+    let report = scan_agent(Agent::Pi, &config);
+    assert_eq!(
+        names(&report),
+        ["extra", "native", "shared", "single", "standalone"]
+    );
+    assert_eq!(report.skills[1].root, root.join("pi-profile/skills"));
+    assert_eq!(report.skills[3].root, root.join("external"));
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].path, root.join("pi-profile/missing"));
+}
+
+#[test]
+fn discovers_cursor_copilot_and_opencode_global_roots() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let mut config = ScanConfig::new(root);
+    config.copilot_home = root.join("copilot-profile");
+    config.opencode_config_home = root.join("xdg");
+    write(
+        root,
+        ".cursor/skills/group/cursor-only/SKILL.md",
+        "# cursor",
+    );
+    write(root, ".codex/skills/codex-only/SKILL.md", "# codex");
+    write(root, ".claude/skills/claude-only/SKILL.md", "# claude");
+    write(
+        root,
+        "copilot-profile/skills/copilot-only/SKILL.md",
+        "# copilot",
+    );
+    write(
+        root,
+        "xdg/opencode/skills/opencode-only/SKILL.md",
+        "# opencode",
+    );
+    write(
+        root,
+        "xdg/opencode/skills/local/SKILL.md",
+        "---\nname: shared\n---\n",
+    );
+    write(root, ".agents/skills/shared/SKILL.md", "# shared");
+
+    let cursor = scan_agent(Agent::Cursor, &config);
+    assert_eq!(
+        names(&cursor),
+        ["claude-only", "codex-only", "cursor-only", "shared"]
+    );
+    let copilot = scan_agent(Agent::Copilot, &config);
+    assert_eq!(names(&copilot), ["copilot-only", "shared"]);
+    let opencode = scan_agent(Agent::OpenCode, &config);
+    assert_eq!(names(&opencode), ["claude-only", "opencode-only", "shared"]);
+    assert_eq!(
+        opencode.skills[2].path,
+        root.join("xdg/opencode/skills/local/SKILL.md")
+    );
+    assert!(
+        [cursor, copilot, opencode]
+            .iter()
+            .all(|report| report.warnings.is_empty())
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn follows_linked_skills_without_looping() {

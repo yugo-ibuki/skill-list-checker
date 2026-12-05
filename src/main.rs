@@ -57,6 +57,11 @@ enum AgentArg {
     Codex,
     Claude,
     Gemini,
+    Pi,
+    Cursor,
+    Copilot,
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 impl From<AgentArg> for Agent {
@@ -65,6 +70,10 @@ impl From<AgentArg> for Agent {
             AgentArg::Codex => Self::Codex,
             AgentArg::Claude => Self::Claude,
             AgentArg::Gemini => Self::Gemini,
+            AgentArg::Pi => Self::Pi,
+            AgentArg::Cursor => Self::Cursor,
+            AgentArg::Copilot => Self::Copilot,
+            AgentArg::OpenCode => Self::OpenCode,
         }
     }
 }
@@ -188,9 +197,13 @@ fn agent_tint(agent: Agent, enabled: bool) -> (&'static str, &'static str) {
         return ("", "");
     }
     let tint = match agent {
-        Agent::Codex => "\x1b[36m",  // cyan
-        Agent::Claude => "\x1b[33m", // yellow
-        Agent::Gemini => "\x1b[35m", // magenta
+        Agent::Codex => "\x1b[36m",    // cyan
+        Agent::Claude => "\x1b[33m",   // yellow
+        Agent::Gemini => "\x1b[35m",   // magenta
+        Agent::Pi => "\x1b[32m",       // green
+        Agent::Cursor => "\x1b[34m",   // blue
+        Agent::Copilot => "\x1b[31m",  // red
+        Agent::OpenCode => "\x1b[96m", // bright cyan
     };
     (tint, "\x1b[0m")
 }

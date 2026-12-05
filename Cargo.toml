@@ -2,7 +2,7 @@
 name = "skill-list-checker"
 version = "0.1.0"
 edition = "2024"
-description = "List user-global skills for Codex, Claude Code, and Gemini CLI"
+description = "List user-global skills for AI coding agents"
 
 [workspace]
 members = ["crates/skill-list-checker-sdk"]

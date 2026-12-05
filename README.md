@@ -1,19 +1,21 @@
 # skill-list-checker
 
-Codex、Claude Code、Gemini CLI のユーザーグローバルなスキルを一覧表示する Rust 製 CLI です。ローカルの `SKILL.md` を読み取るだけで、エージェントやスキルは実行しません。同じ検出処理は Rust ライブラリとしても利用できます。
+Codex、Claude Code、Gemini CLI、Pi、Cursor、GitHub Copilot CLI、OpenCode のユーザーグローバルなスキルを一覧表示する Rust 製 CLI です。ローカルのスキルファイルを読み取るだけで、エージェントやスキルは実行しません。同じ検出処理は Rust ライブラリとしても利用できます。
 
 ## CLI
 
 ```sh
 cargo run -- list                        # 全エージェント
-cargo run -- list --agent codex          # codex / claude / gemini
-cargo run -- list --agent gemini --json   # 他ツール向けの JSON
+cargo run -- list --agent pi             # エージェントを指定
+cargo run -- list --agent opencode --json # 他ツール向けの JSON
 
 cargo install --path . --locked
 skill-list-checker list
 ```
 
-通常出力はスキルの探索元ディレクトリごとにまとめ、見出しのエージェント名の右に探索元を一度だけ表示します。各行にはスキル名と探索元からの相対パスを表示します。複数のエージェントが同じファイルを見つけた場合は一行にまとめ、見出しの一部のエージェントだけが見つけた場合は行末にその名前を表示します。ターミナルではエージェント名と単一エージェントのスキル名を色分けします（Codex: シアン、Claude Code: 黄、Gemini CLI: マゼンタ）。`--color never` または `NO_COLOR=1` で無効にでき、`--color always` でパイプ出力にも色を付けられます。JSON には色を付けません。
+`--agent` に指定できる値は `codex`、`claude`、`gemini`、`pi`、`cursor`、`copilot`、`opencode` です。
+
+通常出力はスキルの探索元ディレクトリごとにまとめ、見出しのエージェント名の右に探索元を一度だけ表示します。各行にはスキル名と探索元からの相対パスを表示します。複数のエージェントが同じファイルを見つけた場合は一行にまとめ、見出しの一部のエージェントだけが見つけた場合は行末にその名前を表示します。ターミナルではエージェント名と単一エージェントのスキル名を色分けします。`--color never` または `NO_COLOR=1` で無効にでき、`--color always` でパイプ出力にも色を付けられます。JSON には色を付けません。
 
 JSON は `--agent` の指定有無にかかわらず配列で、各要素には `agent`、`roots`（探索先）、`skills`（名前、説明、パス、探索元）、`warnings` が含まれます。探索先が存在しない場合は正常な空結果です。読み取れないファイルや不正な YAML があっても一覧取得は続け、警告を返します（通常出力では標準エラー）。
 
@@ -24,10 +26,14 @@ JSON は `--agent` の指定有無にかかわらず配列で、各要素には 
 | Codex | `~/.agents/skills`、`${CODEX_HOME:-~/.codex}/skills`（旧形式も対象） |
 | Claude Code | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills` とその `synced` 配下 |
 | Gemini CLI | `${GEMINI_CLI_HOME:-~}/.agents/skills`、`${GEMINI_CLI_HOME:-~}/.gemini/skills` |
+| Pi | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/skills`、`~/.agents/skills`、Pi のユーザー `settings.json` の `skills` に個別指定したローカルファイル・ディレクトリ |
+| Cursor | `~/.cursor/skills`、`~/.agents/skills`、互換パスの `~/.claude/skills` と `~/.codex/skills` |
+| GitHub Copilot CLI | `${COPILOT_HOME:-~/.copilot}/skills`、`~/.agents/skills` |
+| OpenCode | `${XDG_CONFIG_HOME:-~/.config}/opencode/skills`、`~/.agents/skills`、`~/.claude/skills` |
 
-Gemini CLI は同名スキルがある場合、共有ディレクトリ `.agents/skills` のものを優先します。Codex は別の場所にある同名スキルも一覧に残します。名前が省略された場合は `SKILL.md` の親ディレクトリ名を使います。
+同名が衝突した場合、Gemini CLI では共有ディレクトリを、Pi と OpenCode では表の左から先に見つかるものを優先します。ほかのエージェントは別の場所にある同名スキルも一覧に残します。名前が省略された場合はスキルファイルの親ディレクトリ名を使います。Pi は専用ディレクトリ直下やユーザー設定で指定された、説明付きの単独 Markdown スキルも読み取ります。
 
-これはインストール済みファイルの一覧であり、各エージェントで現在有効なスキルの完全な再現ではありません。プロジェクト、管理者設定、プラグイン・拡張機能のスキル、エージェント組み込みのスキル（Codex の `.system` など）、個別の有効・無効設定は対象外です。
+これはインストール済みファイルの一覧であり、各エージェントで現在有効なスキルの完全な再現ではありません。プロジェクト、管理者設定、プラグイン・拡張機能のスキル、エージェント組み込みのスキル（Codex の `.system` など）、個別の有効・無効設定は対象外です。Pi のパッケージや設定の除外パターン、および OpenCode の設定から追加されたスキルソースも対象外です。
 
 ## Rust SDK
 
